@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"sync"
 	"github.com/jyk1987/es/data"
 	"github.com/jyk1987/es/log"
 	"github.com/jyk1987/es/tool"
@@ -54,6 +55,174 @@ func (*ESNode) Execute(ctx context.Context, request *data.Request, result *data.
 // GetInfo 获取信息
 func (*ESNode) GetInfo(ctx context.Context, request *data.Request, result *data.Result) error {
 	result.NodeINfo = GetLocalNodeInfo()
+	return nil
+}
+
+// 存储正在传输的文件分片
+var fileChunksCache = make(map[string][]*data.FileChunk)
+var fileChunksCacheLock sync.RWMutex
+
+// StartFileTransfer 开始文件传输
+func (*ESNode) StartFileTransfer(ctx context.Context, req *data.FileTransferRequest, resp *data.FileTransferResponse) error {
+	if req == nil {
+		resp.Success = false
+		resp.Message = "请求参数为空"
+		log.Log.Error("StartFileTransfer: 请求参数为空")
+		return nil
+	}
+	
+	if req.FileID == "" {
+		resp.Success = false
+		resp.Message = "文件ID不能为空"
+		log.Log.Error("StartFileTransfer: 文件ID不能为空")
+		return nil
+	}
+	
+	if req.FileName == "" {
+		resp.Success = false
+		resp.Message = "文件名不能为空"
+		log.Log.Error("StartFileTransfer: 文件名不能为空")
+		return nil
+	}
+	
+	if req.FileSize <= 0 {
+		resp.Success = false
+		resp.Message = "文件大小必须大于0"
+		log.Log.Error("StartFileTransfer: 文件大小必须大于0")
+		return nil
+	}
+	
+	// 初始化文件分片缓存
+	fileChunksCacheLock.Lock()
+	fileChunksCache[req.FileID] = make([]*data.FileChunk, 0)
+	fileChunksCacheLock.Unlock()
+	
+	resp.FileID = req.FileID
+	resp.Success = true
+	resp.Message = "文件传输开始"
+	log.Log.Infof("StartFileTransfer: 文件传输开始，文件ID: %s, 文件名: %s, 文件大小: %d 字节", req.FileID, req.FileName, req.FileSize)
+	return nil
+}
+
+// TransferFileChunk 传输文件分片
+func (*ESNode) TransferFileChunk(ctx context.Context, chunk *data.FileChunk, resp *data.FileTransferResponse) error {
+	if chunk == nil {
+		resp.Success = false
+		resp.Message = "文件分片为空"
+		log.Log.Error("TransferFileChunk: 文件分片为空")
+		return nil
+	}
+	
+	if chunk.FileID == "" {
+		resp.Success = false
+		resp.Message = "文件ID不能为空"
+		log.Log.Error("TransferFileChunk: 文件ID不能为空")
+		return nil
+	}
+	
+	if chunk.ChunkID < 0 {
+		resp.Success = false
+		resp.Message = "分片ID不能为负数"
+		log.Log.Error("TransferFileChunk: 分片ID不能为负数")
+		return nil
+	}
+	
+	if chunk.TotalChunks <= 0 {
+		resp.Success = false
+		resp.Message = "总分片数必须大于0"
+		log.Log.Error("TransferFileChunk: 总分片数必须大于0")
+		return nil
+	}
+	
+	fileChunksCacheLock.Lock()
+	defer fileChunksCacheLock.Unlock()
+	
+	// 检查文件是否已开始传输
+	chunks, ok := fileChunksCache[chunk.FileID]
+	if !ok {
+		chunks = make([]*data.FileChunk, 0)
+		fileChunksCache[chunk.FileID] = chunks
+		log.Log.Warnf("TransferFileChunk: 文件 %s 未开始传输，已自动初始化", chunk.FileID)
+	}
+	
+	// 存储分片
+	chunks = append(chunks, chunk)
+	fileChunksCache[chunk.FileID] = chunks
+	
+	resp.FileID = chunk.FileID
+	resp.Success = true
+	resp.Message = fmt.Sprintf("分片 %d 接收成功", chunk.ChunkID)
+	
+	log.Log.Debugf("TransferFileChunk: 分片接收成功，文件ID: %s, 分片ID: %d, 总分片数: %d, 分片大小: %d 字节", 
+		chunk.FileID, chunk.ChunkID, chunk.TotalChunks, len(chunk.Data))
+	
+	// 检查是否是最后一个分片
+	if chunk.IsLast {
+		log.Log.Infof("TransferFileChunk: 收到文件 %s 的最后一个分片", chunk.FileID)
+	}
+	
+	return nil
+}
+
+// CompleteFileTransfer 完成文件传输
+func (*ESNode) CompleteFileTransfer(ctx context.Context, req *data.FileTransferRequest, resp *data.FileTransferResponse) error {
+	if req == nil {
+		resp.Success = false
+		resp.Message = "请求参数为空"
+		log.Log.Error("CompleteFileTransfer: 请求参数为空")
+		return nil
+	}
+	
+	if req.FileID == "" {
+		resp.Success = false
+		resp.Message = "文件ID不能为空"
+		log.Log.Error("CompleteFileTransfer: 文件ID不能为空")
+		return nil
+	}
+	
+	fileChunksCacheLock.Lock()
+	chunks, ok := fileChunksCache[req.FileID]
+	if !ok {
+		fileChunksCacheLock.Unlock()
+		resp.FileID = req.FileID
+		resp.Success = false
+		resp.Message = "文件分片不存在"
+		log.Log.Errorf("CompleteFileTransfer: 文件 %s 的分片不存在", req.FileID)
+		return nil
+	}
+	
+	if len(chunks) == 0 {
+		// 移除缓存
+		delete(fileChunksCache, req.FileID)
+		fileChunksCacheLock.Unlock()
+		resp.FileID = req.FileID
+		resp.Success = false
+		resp.Message = "文件分片为空"
+		log.Log.Errorf("CompleteFileTransfer: 文件 %s 的分片为空", req.FileID)
+		return nil
+	}
+	
+	// 移除缓存
+	delete(fileChunksCache, req.FileID)
+	fileChunksCacheLock.Unlock()
+	
+	// 合并分片
+	log.Log.Infof("CompleteFileTransfer: 开始合并文件 %s 的分片，共 %d 个分片", req.FileID, len(chunks))
+	fileData, err := tool.MergeChunks(chunks)
+	if err != nil {
+		resp.FileID = req.FileID
+		resp.Success = false
+		resp.Message = "文件合并失败: " + err.Error()
+		log.Log.Errorf("CompleteFileTransfer: 文件 %s 合并失败: %v", req.FileID, err)
+		return nil
+	}
+	
+	// 这里可以添加文件保存逻辑
+	log.Log.Infof("CompleteFileTransfer: 文件传输完成，文件ID: %s, 大小: %d 字节, 分片数: %d", req.FileID, len(fileData), len(chunks))
+	
+	resp.FileID = req.FileID
+	resp.Success = true
+	resp.Message = "文件传输完成"
 	return nil
 }
 

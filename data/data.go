@@ -44,6 +44,29 @@ type Result struct {
 	NodeINfo *NodeInfo //节点信息
 }
 
+// FileChunk 文件分片
+type FileChunk struct {
+	FileID   string // 文件唯一标识
+	ChunkID  int    // 分片ID
+	TotalChunks int // 总分片数
+	Data     []byte // 分片数据
+	IsLast   bool   // 是否是最后一个分片
+}
+
+// FileTransferRequest 文件传输请求
+type FileTransferRequest struct {
+	FileID   string // 文件唯一标识
+	FileName string // 文件名
+	FileSize int64  // 文件大小
+}
+
+// FileTransferResponse 文件传输响应
+type FileTransferResponse struct {
+	FileID   string // 文件唯一标识
+	Success  bool   // 是否成功
+	Message  string // 响应消息
+}
+
 func NewResult(vs []reflect.Value) (*Result, error) {
 	r := new(Result)
 	if vs == nil || len(vs) == 0 {

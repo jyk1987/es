@@ -70,3 +70,48 @@ func callServiceGetInfo(nodeName string) (*data.Result, error) {
 	}
 	return result, nil
 }
+
+func callFileTransferStart(nodeName, path string, req *data.FileTransferRequest) (*data.FileTransferResponse, error) {
+	c, e := getRpcClient(nodeName)
+	if e != nil {
+		return nil, e
+	}
+	result := new(data.FileTransferResponse)
+	tool.RLock(nodeName)
+	defer tool.RUnlock(nodeName)
+	e = c.Call(context.Background(), "StartFileTransfer", req, result)
+	if e != nil {
+		return nil, e
+	}
+	return result, nil
+}
+
+func callFileTransferChunk(nodeName, path string, chunk *data.FileChunk) (*data.FileTransferResponse, error) {
+	c, e := getRpcClient(nodeName)
+	if e != nil {
+		return nil, e
+	}
+	result := new(data.FileTransferResponse)
+	tool.RLock(nodeName)
+	defer tool.RUnlock(nodeName)
+	e = c.Call(context.Background(), "TransferFileChunk", chunk, result)
+	if e != nil {
+		return nil, e
+	}
+	return result, nil
+}
+
+func callFileTransferComplete(nodeName, path string, req *data.FileTransferRequest) (*data.FileTransferResponse, error) {
+	c, e := getRpcClient(nodeName)
+	if e != nil {
+		return nil, e
+	}
+	result := new(data.FileTransferResponse)
+	tool.RLock(nodeName)
+	defer tool.RUnlock(nodeName)
+	e = c.Call(context.Background(), "CompleteFileTransfer", req, result)
+	if e != nil {
+		return nil, e
+	}
+	return result, nil
+}
